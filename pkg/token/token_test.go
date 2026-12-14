@@ -8,45 +8,53 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"google.golang.org/grpc/metadata"
 )
 
-// setup 在每个测试前通过 Reset 建立已知的配置状态，并在测试结束后恢复，
-// 避免包级 config/once 在测试间泄漏。
+const testSigningKey = "0123456789abcdef0123456789abcdef"
+
+// setup 在每个测试前通过 Reset 建立干净状态，并在测试结束后恢复，避免包级状态泄漏。
 func setup(t *testing.T) {
 	t.Helper()
 	Reset()
 	t.Cleanup(Reset)
 }
 
-// TestInit 测试 Init 函数
+func setupWithKey(t *testing.T) {
+	t.Helper()
+	setup(t)
+	Init(testSigningKey)
+}
+
 func TestInit(t *testing.T) {
 	setup(t)
 
-	// 测试默认配置（Reset 后的状态）
-	assert.Equal(t, "Rtg8BPKNEf2mB4mgvKONGPZZQSaJWNLijxR42qRgq0iBb5", config.key)
-	assert.Equal(t, "identityKey", config.identityKey)
-	assert.Equal(t, 2*time.Hour, config.expiration)
+	// Reset 后不应存在硬编码密钥
+	cfg := GetConfig()
+	assert.Empty(t, cfg.key)
+	assert.Equal(t, "identityKey", cfg.identityKey)
+	assert.Equal(t, 2*time.Hour, cfg.expiration)
 
-	// 测试自定义配置（functional options）
-	Init("newKey", WithIdentityKey("newIdentityKey"), WithExpiration(3*time.Hour))
+	Init(testSigningKey, WithIdentityKey("newIdentityKey"), WithExpiration(3*time.Hour))
 
-	assert.Equal(t, "newKey", config.key)
-	assert.Equal(t, "newIdentityKey", config.identityKey)
-	assert.Equal(t, 3*time.Hour, config.expiration)
+	cfg = GetConfig()
+	assert.Equal(t, testSigningKey, cfg.key)
+	assert.Equal(t, "newIdentityKey", cfg.identityKey)
+	assert.Equal(t, 3*time.Hour, cfg.expiration)
 
-	// 再次调用 Init，确保配置不会被覆盖（sync.Once 语义）
-	Init("anotherKey", WithIdentityKey("anotherIdentityKey"), WithExpiration(1*time.Hour))
+	// 再次调用 Init 不应覆盖（sync.Once 语义）
+	Init("another-key-0123456789abcdef0123", WithIdentityKey("anotherIdentityKey"), WithExpiration(1*time.Hour))
 
-	assert.Equal(t, "newKey", config.key)                 // 仍然是 "newKey"
-	assert.Equal(t, "newIdentityKey", config.identityKey) // 仍然是 "newIdentityKey"
-	assert.Equal(t, 3*time.Hour, config.expiration)       // 仍然是 3小时
+	cfg = GetConfig()
+	assert.Equal(t, testSigningKey, cfg.key)
+	assert.Equal(t, "newIdentityKey", cfg.identityKey)
+	assert.Equal(t, 3*time.Hour, cfg.expiration)
 }
 
-// TestSign 测试 Sign 函数
 func TestSign(t *testing.T) {
-	setup(t)
+	setupWithKey(t)
 
 	identityKey := "testUser"
 	tokenString, _, err := Sign(identityKey)
@@ -54,45 +62,43 @@ func TestSign(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotEmpty(t, tokenString)
 
-	// 解析 token 得到身份
-	parsedIdentityKey, err := ParseIdentity(tokenString, config.key)
+	parsedIdentityKey, err := ParseIdentity(tokenString, testSigningKey)
 	assert.NoError(t, err)
 	assert.Equal(t, identityKey, parsedIdentityKey)
 }
 
-// TestParseInvalidToken 测试解析无效的 token
 func TestParseInvalidToken(t *testing.T) {
-	setup(t)
+	setupWithKey(t)
 
-	invalidToken := "invalid.token.string"
-	identityKey, err := ParseIdentity(invalidToken, config.key)
-
+	identityKey, err := ParseIdentity("invalid.token.string", testSigningKey)
 	assert.Error(t, err)
 	assert.Empty(t, identityKey)
 }
 
-// TestParseRequestWithGin 测试从 Gin 上下文解析 token
 func TestParseRequestWithGin(t *testing.T) {
-	setup(t)
+	setupWithKey(t)
 
-	// 设置 Gin 上下文
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest("GET", "/", nil)
 	req.Header.Set("Authorization", "Bearer ")
 
-	// 创建 Gin 上下文
 	c, _ := gin.CreateTestContext(w)
 	c.Request = req
 
-	// 测试解析请求
 	identityKey, err := ParseRequest(c)
-
 	assert.Error(t, err)
 	assert.Empty(t, identityKey)
 
-	// 测试有效的 token
-	validToken, _, _ := Sign("testUser")
+	// 带多余字段的 Authorization 头必须被拒绝
+	validToken, _, err := Sign("testUser")
+	assert.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+validToken+" trailing")
+	c.Request = req
+	_, err = ParseRequest(c)
+	assert.ErrorIs(t, err, ErrMalformedAuthHeader)
+
+	// 合法 token 通过
 	req.Header.Set("Authorization", "Bearer "+validToken)
 	c.Request = req
 
@@ -101,26 +107,57 @@ func TestParseRequestWithGin(t *testing.T) {
 	assert.Equal(t, "testUser", identityKey)
 }
 
-// TestParseRequestWithGRPC 测试从 gRPC 上下文解析 token
 func TestParseRequestWithGRPC(t *testing.T) {
-	setup(t)
+	setupWithKey(t)
 
-	// 创建 gRPC 上下文
 	md := metadata.New(map[string]string{"Authorization": "Bearer "})
 	ctx := metadata.NewIncomingContext(context.Background(), md)
 
-	// 测试解析请求
 	identityKey, err := ParseRequest(ctx)
-
 	assert.Error(t, err)
 	assert.Empty(t, identityKey)
 
-	// 测试有效的 token
-	validToken, _, _ := Sign("testUser")
+	validToken, _, err := Sign("testUser")
+	assert.NoError(t, err)
 	md = metadata.New(map[string]string{"Authorization": "Bearer " + validToken})
 	ctx = metadata.NewIncomingContext(context.Background(), md)
 
 	identityKey, err = ParseRequest(ctx)
 	assert.NoError(t, err)
 	assert.Equal(t, "testUser", identityKey)
+}
+
+func TestPathSkipBypassPrevented(t *testing.T) {
+	setup(t)
+	Init(testSigningKey, WithSkipPaths("/health/*"))
+
+	assert.True(t, IsPathSkipped("/health"))
+	assert.True(t, IsPathSkipped("/health/live"))
+	assert.False(t, IsPathSkipped("/health-admin"))
+	assert.False(t, IsPathSkipped("/healthz-secret"))
+	assert.False(t, IsPathSkipped("/health/../api/admin"))
+}
+
+func TestParseRejectsAlgNoneWrongAlgAndNoExp(t *testing.T) {
+	setupWithKey(t)
+
+	noneTok, err := jwt.NewWithClaims(jwt.SigningMethodNone, jwt.MapClaims{
+		"identityKey": "admin",
+		"exp":         time.Now().Add(time.Hour).Unix(),
+	}).SignedString(jwt.UnsafeAllowNoneSignatureType)
+	assert.NoError(t, err)
+	assert.Error(t, Parse(noneTok))
+
+	hs512Tok, err := jwt.NewWithClaims(jwt.SigningMethodHS512, jwt.MapClaims{
+		"identityKey": "admin",
+		"exp":         time.Now().Add(time.Hour).Unix(),
+	}).SignedString([]byte(testSigningKey))
+	assert.NoError(t, err)
+	assert.Error(t, Parse(hs512Tok))
+
+	noExpTok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"identityKey": "admin",
+	}).SignedString([]byte(testSigningKey))
+	assert.NoError(t, err)
+	assert.Error(t, Parse(noExpTok))
 }
