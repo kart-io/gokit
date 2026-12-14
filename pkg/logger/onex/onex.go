@@ -1,0 +1,86 @@
+package onex
+
+import (
+	"context"
+	"log/slog"
+
+	"github.com/kart-io/gokit/pkg/logger"
+)
+
+// onexLogger provides an implementation of the logger.Logger interface.
+type onexLogger struct {
+	// preAssignedKVs stores key-value pairs that will be added to every log entry.
+	preAssignedKVs []any
+}
+
+// Ensure that onexLogger implements the logger.Logger interface.
+var _ logger.Logger = (*onexLogger)(nil)
+
+// NewLogger creates a new instance of onexLogger.
+func NewLogger() *onexLogger {
+	return &onexLogger{}
+}
+
+// Debug logs a debug message with any additional key-value pairs.
+func (l *onexLogger) Debug(msg string, kvs ...any) {
+	slog.Debug(msg, l.mergeKVs(kvs)...)
+}
+
+// Warn logs a warning message with any additional key-value pairs.
+func (l *onexLogger) Warn(msg string, kvs ...any) {
+	slog.Warn(msg, l.mergeKVs(kvs)...)
+}
+
+// Info logs an informational message with any additional key-value pairs.
+func (l *onexLogger) Info(msg string, kvs ...any) {
+	slog.Info(msg, l.mergeKVs(kvs)...)
+}
+
+// Error logs an error message with any additional key-value pairs.
+func (l *onexLogger) Error(msg string, kvs ...any) {
+	slog.Error(msg, l.mergeKVs(kvs)...)
+}
+
+// DebugContext logs a debug message with context and optional key-value pairs.
+func (l *onexLogger) DebugContext(ctx context.Context, msg string, kvs ...any) {
+	slog.DebugContext(ctx, msg, l.mergeKVs(kvs)...)
+}
+
+// WarnContext logs a warning message with context and optional key-value pairs.
+func (l *onexLogger) WarnContext(ctx context.Context, msg string, kvs ...any) {
+	slog.WarnContext(ctx, msg, l.mergeKVs(kvs)...)
+}
+
+// InfoContext logs an informational message with context and optional key-value pairs.
+func (l *onexLogger) InfoContext(ctx context.Context, msg string, kvs ...any) {
+	slog.InfoContext(ctx, msg, l.mergeKVs(kvs)...)
+}
+
+// ErrorContext logs an error message with context and optional key-value pairs.
+func (l *onexLogger) ErrorContext(ctx context.Context, msg string, kvs ...any) {
+	slog.ErrorContext(ctx, msg, l.mergeKVs(kvs)...)
+}
+
+// With returns a NEW Logger instance with the provided key-value pairs pre-assigned.
+// This allows creating child loggers with common fields (e.g., request_id, module_name).
+func (l *onexLogger) With(args ...any) logger.Logger {
+	next := make([]any, 0, len(l.preAssignedKVs)+len(args))
+	next = append(next, l.preAssignedKVs...)
+	next = append(next, args...)
+	return &onexLogger{
+		preAssignedKVs: next,
+	}
+}
+
+// mergeKVs merges pre-assigned key-value pairs with the provided ones.
+// Pre-assigned kvs come first, so they can be overridden by later kvs if keys conflict.
+func (l *onexLogger) mergeKVs(kvs []any) []any {
+	if len(l.preAssignedKVs) == 0 {
+		return kvs
+	}
+
+	merged := make([]any, 0, len(l.preAssignedKVs)+len(kvs))
+	merged = append(merged, l.preAssignedKVs...)
+	merged = append(merged, kvs...)
+	return merged
+}

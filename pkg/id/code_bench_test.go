@@ -1,0 +1,22 @@
+package id
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func BenchmarkNewCode(b *testing.B) {
+	for b.Loop() {
+		NewCode(1)
+	}
+}
+
+func BenchmarkNewCodeTimeConsuming(b *testing.B) {
+	id := NewCode(1)
+	assert.Equal(b, "VHB4JX86", id)
+
+	for b.Loop() {
+		NewCode(1)
+	}
+}

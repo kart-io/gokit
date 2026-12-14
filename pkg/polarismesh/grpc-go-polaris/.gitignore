@@ -1,0 +1,7 @@
+polaris/
+.idea/
+.vscode/
+
+style_tool/
+goimports-reviser
+*.log
