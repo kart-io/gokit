@@ -401,10 +401,14 @@ func (a *App) buildCommand() {
 		SilenceErrors: true,
 	}
 
-	// Set version on cobra command if provided. Cobra auto-adds --version.
+	// Set version on cobra command if provided. Register a local bool --version flag
+	// explicitly so Cobra does not fall back to a non-bool --version flag on pflag.CommandLine.
 	if a.versionInfo != nil {
 		cmd.Version = a.versionInfo.String()
 		cmd.SetVersionTemplate(`{{.Version}}`)
+		if cmd.Flags().Lookup("version") == nil {
+			cmd.Flags().Bool("version", false, "Print version information and quit.")
+		}
 	}
 
 	cmd.SetOut(os.Stdout)
