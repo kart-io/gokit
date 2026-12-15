@@ -1,0 +1,19 @@
+# Merge-gating defensive lint: only catches dead nil/empty guards and nil-dereference bugs.
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - staticcheck
+    - govet
+  settings:
+    staticcheck:
+      checks:
+        - S1009
+        - S1031
+        - SA4023
+    govet:
+      disable-all: true
+      enable:
+        - nilness
+        - nilfunc
