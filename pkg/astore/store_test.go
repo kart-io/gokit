@@ -245,3 +245,23 @@ func TestRun_ZeroIntervalCallsOnce(t *testing.T) {
 	}))
 	assert.Equal(t, int64(1), calls.Load())
 }
+
+func TestStore_NoExpirationCachesUntilManualRefresh(t *testing.T) {
+	var calls atomic.Int64
+	s := New(Options{Name: "forever", TTL: NoExpiration}, func(context.Context) (int64, error) {
+		return calls.Add(1), nil
+	})
+
+	for i := 0; i < 5; i++ {
+		gen, ok := s.Load(context.Background())
+		require.True(t, ok)
+		assert.Equal(t, int64(1), gen.Value)
+	}
+	assert.Equal(t, int64(1), calls.Load())
+
+	require.NoError(t, s.Refresh(context.Background()))
+	gen, ok := s.Load(context.Background())
+	require.True(t, ok)
+	assert.Equal(t, int64(2), gen.Value)
+	assert.Equal(t, int64(2), calls.Load())
+}

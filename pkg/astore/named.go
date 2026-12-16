@@ -24,6 +24,9 @@ type NamedConfig[T any] struct {
 	// Key derives the lookup key for an entity. An empty key excludes it from
 	// by-key lookup but keeps it in List.
 	Key func(*T) string
+	// Clone returns an isolated copy of an entity for mutation-safe readers
+	// (GetClone, Filter, Find, Map). When nil, a shallow struct copy (*v) is used.
+	Clone func(*T) *T
 	// Lookup enables read-through for a key the snapshot does not hold. A nil
 	// Lookup, or a non-positive TTL, disables it.
 	Lookup LookupFunc[T]
@@ -50,6 +53,7 @@ type Named[T any] struct {
 	store         *Store[*snapshot[T]]
 	ttl           time.Duration
 	key           func(*T) string
+	clone         func(*T) *T
 	lookup        LookupFunc[T]
 	lookupTimeout time.Duration
 	notFound      error
@@ -86,6 +90,16 @@ func NewNamed[T any](cfg NamedConfig[T]) *Named[T] {
 	if key == nil {
 		key = func(*T) string { return "" }
 	}
+	clone := cfg.Clone
+	if clone == nil {
+		clone = func(v *T) *T {
+			if v == nil {
+				return nil
+			}
+			cp := *v
+			return &cp
+		}
+	}
 
 	build := func(ctx context.Context) (*snapshot[T], error) {
 		items, err := cfg.Load(ctx)
@@ -108,6 +122,7 @@ func NewNamed[T any](cfg NamedConfig[T]) *Named[T] {
 		store:         New(opts, build),
 		ttl:           opts.TTL,
 		key:           key,
+		clone:         clone,
 		lookup:        cfg.Lookup,
 		lookupTimeout: opts.LookupTimeout,
 		notFound:      notFound,
@@ -140,6 +155,122 @@ func (n *Named[T]) Status() (time.Time, error) {
 	return n.store.Status()
 }
 
+// Len returns the number of entities currently published in the snapshot without
+// triggering a load.
+func (n *Named[T]) Len() int {
+	if n == nil {
+		return 0
+	}
+	gen, ok := n.store.Current()
+	if !ok || gen.Value == nil {
+		return 0
+	}
+	return len(gen.Value.all)
+}
+
+// GetClone returns an isolated copy of the entity for name and whether it exists.
+func (n *Named[T]) GetClone(ctx context.Context, name string) (*T, bool) {
+	item, err := n.GetCloneE(ctx, name)
+	if err != nil || item == nil {
+		return nil, false
+	}
+	return item, true
+}
+
+// GetCloneE is GetE returning an isolated copy produced by NamedConfig.Clone
+// (or a shallow struct copy when Clone is nil).
+func (n *Named[T]) GetCloneE(ctx context.Context, name string) (*T, error) {
+	item, err := n.GetE(ctx, name)
+	if err != nil || item == nil {
+		return nil, err
+	}
+	return n.clone(item), nil
+}
+
+// Filter returns cloned copies of all cached entities matching pred (or all
+// entities when pred is nil).
+func (n *Named[T]) Filter(ctx context.Context, pred func(*T) bool) []*T {
+	items, _ := n.FilterE(ctx, pred)
+	return items
+}
+
+// FilterE is Filter with the snapshot load error preserved.
+func (n *Named[T]) FilterE(ctx context.Context, pred func(*T) bool) ([]*T, error) {
+	items, err := n.ListE(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*T, 0, len(items))
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if pred == nil || pred(item) {
+			out = append(out, n.clone(item))
+		}
+	}
+	return out, nil
+}
+
+// Find returns a cloned copy of the first cached entity matching pred.
+func (n *Named[T]) Find(ctx context.Context, pred func(*T) bool) (*T, bool) {
+	item, err := n.FindE(ctx, pred)
+	if err != nil || item == nil {
+		return nil, false
+	}
+	return item, true
+}
+
+// FindE is Find with the snapshot load error preserved. It returns (nil, nil)
+// when the snapshot is loaded but no entity matches pred.
+func (n *Named[T]) FindE(ctx context.Context, pred func(*T) bool) (*T, error) {
+	items, err := n.ListE(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if pred == nil || pred(item) {
+			return n.clone(item), nil
+		}
+	}
+	return nil, nil
+}
+
+// Map returns a freshly allocated map of cloned entities keyed by NamedConfig.Key
+// matching pred (or all keyed entities when pred is nil).
+func (n *Named[T]) Map(ctx context.Context, pred func(*T) bool) map[string]*T {
+	m, _ := n.MapE(ctx, pred)
+	return m
+}
+
+// MapE is Map with the snapshot load error preserved.
+func (n *Named[T]) MapE(ctx context.Context, pred func(*T) bool) (map[string]*T, error) {
+	if n == nil {
+		return nil, nil
+	}
+	gen, err := n.store.LoadE(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "astore: snapshot load failed", "store", n.store.opts.Name, "error", err)
+		return nil, err
+	}
+	if gen.Value == nil {
+		return map[string]*T{}, nil
+	}
+	out := make(map[string]*T, len(gen.Value.byKey))
+	for k, item := range gen.Value.byKey {
+		if item == nil {
+			continue
+		}
+		if pred == nil || pred(item) {
+			out[k] = n.clone(item)
+		}
+	}
+	return out, nil
+}
+
 // Get returns the entity for name and whether it exists.
 func (n *Named[T]) Get(ctx context.Context, name string) (*T, bool) {
 	item, err := n.GetE(ctx, name)
@@ -163,7 +294,7 @@ func (n *Named[T]) GetE(ctx context.Context, name string) (*T, error) {
 		}
 	}
 
-	if n.lookup == nil || n.ttl <= 0 || name == "" {
+	if n.lookup == nil || n.ttl == 0 || name == "" {
 		if loadErr != nil {
 			return nil, loadErr
 		}
@@ -257,6 +388,73 @@ func (s *snapshot[T]) with(item *T, key func(*T) string) *snapshot[T] {
 		}
 	}
 	return &snapshot[T]{byKey: byKey, all: append(all, item)}
+}
+
+// Delete removes one entity by key from the current snapshot without making the
+// rest of the snapshot look fresher than it is. Like Merge, it uses copy-on-write
+// CAS so a concurrent full refresh is never overwritten.
+func (n *Named[T]) Delete(key string) {
+	if n == nil || key == "" {
+		return
+	}
+	for {
+		old := n.store.currentPtr()
+		if old == nil || old.Value == nil {
+			return
+		}
+		if _, ok := old.Value.byKey[key]; !ok {
+			return
+		}
+		next := old.Value.without(key, n.key)
+		if n.store.publish(old, &Generation[*snapshot[T]]{Value: next, LoadedAt: old.LoadedAt}) {
+			return
+		}
+	}
+}
+
+func (s *snapshot[T]) without(target string, key func(*T) string) *snapshot[T] {
+	byKey := make(map[string]*T, len(s.byKey))
+	for k, v := range s.byKey {
+		if k != target {
+			byKey[k] = v
+		}
+	}
+	all := make([]*T, 0, len(s.all))
+	for _, it := range s.all {
+		if it != nil && key(it) == target {
+			continue
+		}
+		all = append(all, it)
+	}
+	return &snapshot[T]{byKey: byKey, all: all}
+}
+
+// LoadPaged builds a full-list Loader suitable for NamedConfig.Load by repeatedly
+// calling fetch(ctx, offset, limit) until a page returns fewer than pageSize items.
+// It keeps astore storage-agnostic while avoiding unbounded single-query scans on
+// large tables.
+func LoadPaged[T any](pageSize int, fetch func(ctx context.Context, offset, limit int) ([]*T, error)) func(context.Context) ([]*T, error) {
+	if pageSize <= 0 {
+		pageSize = 1000
+	}
+	return func(ctx context.Context) ([]*T, error) {
+		var (
+			all    []*T
+			offset int
+		)
+		for {
+			page, err := fetch(ctx, offset, pageSize)
+			if err != nil {
+				return nil, err
+			}
+			all = append(all, page...)
+			if len(page) < pageSize {
+				break
+			}
+			offset += pageSize
+		}
+		return all, nil
+	}
 }
 
 // lookupMissing asks the source for one row and merges what it finds.

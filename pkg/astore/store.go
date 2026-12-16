@@ -21,6 +21,11 @@ import (
 var ErrNotFound = errors.New("astore: not found")
 
 const (
+	// NoExpiration configures a Store or Named cache to keep its loaded snapshot
+	// indefinitely without time-based revalidation. Updates happen only via explicit
+	// Refresh, Merge, Delete, or an optional Interval loop.
+	NoExpiration time.Duration = -1
+
 	// DefaultJitter is the fraction by which a refresh interval is randomly
 	// shortened or lengthened. Replicas that started together and share an
 	// interval would otherwise query the backend in lockstep.
@@ -55,7 +60,9 @@ type Options struct {
 	// disables the loop; reads then rely on TTL, if it is set.
 	Interval time.Duration
 	// TTL is how old a snapshot may be before a read revalidates it in the
-	// background. Zero means reads never consider a snapshot stale.
+	// background. Zero means reads never consider a snapshot stale (and with
+	// Interval == 0 disables caching). NoExpiration (or any negative duration)
+	// caches the loaded snapshot indefinitely until explicitly refreshed.
 	TTL time.Duration
 	// FailureRetry is how long the loop waits after a failed refresh. Zero uses
 	// min(Interval, 30s).
@@ -78,7 +85,7 @@ func (o Options) withDefaults() Options {
 		o.Interval = 0
 	}
 	if o.TTL < 0 {
-		o.TTL = 0
+		o.TTL = NoExpiration
 	}
 	if o.FailureRetry <= 0 {
 		o.FailureRetry = min(o.Interval, defaultFailureRetry)
@@ -287,7 +294,7 @@ func (s *Store[T]) LoadE(ctx context.Context) (Generation[T], error) {
 		return gen, nil
 	}
 
-	if s.opts.Interval <= 0 && s.opts.TTL <= 0 {
+	if s.opts.Interval <= 0 && s.opts.TTL == 0 {
 		// Caching disabled: every read loads, and there is no stale value to
 		// fall back on by definition of the mode.
 		if err := s.Refresh(ctx); err != nil {

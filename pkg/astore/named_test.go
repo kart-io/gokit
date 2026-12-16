@@ -204,8 +204,73 @@ func TestNamed_NilIsUsable(t *testing.T) {
 
 	_, ok := n.Get(context.Background(), "x")
 	assert.False(t, ok)
+	_, ok = n.GetClone(context.Background(), "x")
+	assert.False(t, ok)
 	assert.Nil(t, n.List(context.Background()))
+	assert.Empty(t, n.Filter(context.Background(), nil))
+	_, ok = n.Find(context.Background(), nil)
+	assert.False(t, ok)
+	assert.Nil(t, n.Map(context.Background(), nil))
+	assert.Equal(t, 0, n.Len())
 	n.Merge(&widget{Name: "x"})
+	n.Delete("x")
 	assert.NoError(t, n.Start(context.Background()))
 	assert.NoError(t, n.Refresh(context.Background()))
+}
+
+func TestNamed_CloneFilterFindMapDeleteAndLoadPaged(t *testing.T) {
+	source := []*widget{
+		{Name: "a", Ver: 1},
+		{Name: "b", Ver: 2},
+		{Name: "c", Ver: 3},
+	}
+
+	var pages int
+	loader := LoadPaged(2, func(_ context.Context, offset, limit int) ([]*widget, error) {
+		pages++
+		if offset >= len(source) {
+			return nil, nil
+		}
+		end := min(offset+limit, len(source))
+		return source[offset:end], nil
+	})
+
+	n := NewNamed(NamedConfig[widget]{
+		Options: Options{Name: "widgets", TTL: time.Minute},
+		Load:    loader,
+		Key:     func(w *widget) string { return w.Name },
+	})
+
+	// Initial LoadPaged fetches 2 pages (2 + 1 items).
+	items, err := n.FilterE(context.Background(), func(w *widget) bool { return w.Ver >= 2 })
+	assert.NoError(t, err)
+	assert.Equal(t, 2, pages)
+	assert.Len(t, items, 2)
+	assert.Equal(t, 3, n.Len())
+
+	// Mutating a cloned result must not corrupt the cached snapshot.
+	cp, ok := n.GetClone(context.Background(), "a")
+	assert.True(t, ok)
+	cp.Ver = 999
+	fresh, ok := n.Get(context.Background(), "a")
+	assert.True(t, ok)
+	assert.Equal(t, 1, fresh.Ver)
+
+	// Find & Map work purely in memory.
+	found, ok := n.Find(context.Background(), func(w *widget) bool { return w.Ver == 3 })
+	assert.True(t, ok)
+	assert.Equal(t, "c", found.Name)
+
+	m, err := n.MapE(context.Background(), func(w *widget) bool { return w.Ver%2 == 1 })
+	assert.NoError(t, err)
+	assert.Len(t, m, 2)
+	assert.Contains(t, m, "a")
+	assert.Contains(t, m, "c")
+
+	// Delete removes the entry atomically without touching the source.
+	n.Delete("b")
+	assert.Equal(t, 2, n.Len())
+	_, ok = n.Get(context.Background(), "b")
+	assert.False(t, ok)
+	assert.Equal(t, 2, pages)
 }
