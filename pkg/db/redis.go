@@ -40,8 +40,11 @@ func NewRedis(opts *RedisOptions) (*redis.Client, error) {
 
 	rdb := redis.NewClient(options)
 
-	// check redis if is ok
-	if _, err := rdb.Ping(context.Background()).Result(); err != nil {
+	// 启动探活只给一次拨号加一次读的时间，不让 MaxRetries 次重试把启动拖到几十秒、超过探针窗口。
+	o := rdb.Options()
+	ctx, cancel := context.WithTimeout(context.Background(), o.DialTimeout+max(o.ReadTimeout, 0))
+	defer cancel()
+	if _, err := rdb.Ping(ctx).Result(); err != nil {
 		_ = rdb.Close()
 		return nil, err
 	}
