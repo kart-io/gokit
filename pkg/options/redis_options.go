@@ -22,7 +22,7 @@ type RedisOptions struct {
 	DialTimeout  time.Duration `json:"dial-timeout" mapstructure:"dial-timeout"`
 	ReadTimeout  time.Duration `json:"read-timeout" mapstructure:"read-timeout"`
 	WriteTimeout time.Duration `json:"write-timeout" mapstructure:"write-timeout"`
-	PoolTimeout  time.Duration `json:"pool-time" mapstructure:"pool-time"`
+	PoolTimeout  time.Duration `json:"pool-timeout" mapstructure:"pool-timeout"`
 	PoolSize     int           `json:"pool-size" mapstructure:"pool-size"`
 	// tracing switch
 	EnableTrace bool `json:"enable-trace" mapstructure:"enable-trace"`

@@ -1,1 +1,1 @@
-package redis // import "github.com/kart-io/gokit/pkg/auth/jwt/store/redis"
+package redis // import "github.com/kart-io/gokit/pkg/authn/jwt/store/redis"
