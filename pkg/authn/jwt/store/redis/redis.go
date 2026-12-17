@@ -8,34 +8,17 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Config contains necessary redis options.
-type Config struct {
-	Addr     string
-	Username string
-	Password string
-	Database int
-	// Sore key prefix.
-	KeyPrefix string
-}
-
 // Store redis storage.
 type Store struct {
-	cli    *redis.Client
+	cli    redis.UniversalClient
 	prefix string
 }
 
 // NewStore create an *Store instance to handle token storage, deletion, and checking.
-func NewStore(cfg *Config) *Store {
-	// The reason `github.com/kart-io/gokit/pkg/db` is not used here is
-	// to minimize dependencies, and use `github.com/redis/go-redis/v9` to
-	// create redis client is not complex.
-	cli := redis.NewClient(&redis.Options{
-		Addr:     cfg.Addr,
-		DB:       cfg.Database,
-		Username: cfg.Username,
-		Password: cfg.Password,
-	})
-	return &Store{cli: cli, prefix: cfg.KeyPrefix}
+// The client is owned by the caller, so that one connection pool (and its pool,
+// timeout and tracing settings) can be shared across a service.
+func NewStore(cli redis.UniversalClient, keyPrefix string) *Store {
+	return &Store{cli: cli, prefix: keyPrefix}
 }
 
 // wrapperKey is used to build the key name in Redis.
@@ -68,7 +51,7 @@ func (s *Store) Check(ctx context.Context, accessToken string) (bool, error) {
 	return cmd.Val() > 0, nil
 }
 
-// Close is used to close the redis client.
+// Close is a no-op: the caller owns the client and closes it.
 func (s *Store) Close() error {
-	return s.cli.Close()
+	return nil
 }
