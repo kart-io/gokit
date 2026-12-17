@@ -40,9 +40,12 @@ func NewRedis(opts *RedisOptions) (*redis.Client, error) {
 
 	rdb := redis.NewClient(options)
 
-	// 启动探活只给一次拨号加一次读的时间，不让 MaxRetries 次重试把启动拖到几十秒、超过探针窗口。
-	o := rdb.Options()
-	ctx, cancel := context.WithTimeout(context.Background(), o.DialTimeout+max(o.ReadTimeout, 0))
+	// 启动探活（含握手）总共不超过 dial-timeout + read-timeout，不让 MaxRetries 次重试把启动拖过探针窗口；
+	// 任一超时被配置为不限（归一化后 <= 0）时不设上限。
+	ctx, cancel := context.WithCancel(context.Background())
+	if o := rdb.Options(); o.DialTimeout > 0 && o.ReadTimeout > 0 {
+		ctx, cancel = context.WithTimeout(context.Background(), o.DialTimeout+o.ReadTimeout)
+	}
 	defer cancel()
 	if _, err := rdb.Ping(ctx).Result(); err != nil {
 		_ = rdb.Close()
